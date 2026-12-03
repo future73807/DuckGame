@@ -1,6 +1,7 @@
 // UI 覆盖层：暂停、教程、设置、结算（排行榜详情）、重开
 // 依赖通过 setOverlaysCtx 注入：{ isPaused, setIsPaused, gameActive, setGameActive,
 //   playStartTime, score, runStats, hearts, MAX_HEARTS, lastEntry,
+//   pendingNeedsNameVerification, confirmNameChange, closeGameOverForRestart,
 //   Leaderboard, Duo, toast, resetRunState, startGameSession, updateSettingsPanel }
 // 这样可避免与 main.js 产生循环导入，同时保持 UI 模块无状态侵入
 //
@@ -86,35 +87,26 @@ export function showDetailModal(mode='solo'){
 
 // ===== 重开 =====
 export async function restartGame(){
-    const {Leaderboard,Duo,toast,lastEntry,resetRunState,startGameSession,genDefaultName}=_ctx||{};
-    // 如果用户在输入框改了名（与缓存不同），先更新缓存和记录
+    const {Leaderboard,Duo,toast,pendingNeedsNameVerification,confirmNameChange,closeGameOverForRestart,resetRunState,startGameSession}=_ctx||{};
     const cachedName=Leaderboard.getCachedName();
     const inputEl=document.getElementById('go-name');
     const inputValue=inputEl?(inputEl.value||'').trim():'';
-    if(inputValue&&inputValue!==cachedName){
-        // 用户改了名但没点"确定"，尝试更新
-        Leaderboard.setCachedName(inputValue);
-        if(lastEntry()){
-            const d=Leaderboard.get();
-            const e=d.entries.find(x=>x.id===lastEntry().id);
-            if(e){e.name=inputValue;Leaderboard.save(d)}
-        }
-    }else if(!cachedName){
-        const v=inputValue||genDefaultName();
-        Leaderboard.setCachedName(v);
-        if(lastEntry()){
-            const d=Leaderboard.get();
-            const e=d.entries.find(x=>x.id===lastEntry().id);
-            if(e){e.name=v;Leaderboard.save(d)}
-        }
+    // 昵称冲突/待验证时，即使输入框看似已收起，也不能直接重开跳过绑定。
+    if(!Duo.active&&(pendingNeedsNameVerification?.()||(inputValue&&inputValue!==cachedName))&&confirmNameChange){
+        const result=await confirmNameChange(inputValue||cachedName);
+        if(!result?.ok)return;
     }
     if(Duo.active){
-        try{await Duo.restart();}catch(error){
+        try{
+            await Duo.restart();
+            closeGameOverForRestart?.();
+        }catch(error){
             const messages={ONLY_HOST_CAN_RESTART:'请等待房主开启下一局。',WAITING_FOR_FRIEND:'好友尚未结束本局，暂时不能开启下一局。'};
             toast(messages[error.message]||'无法开启下一局，请稍后重试。','m');
         }
         return;
     }
+    closeGameOverForRestart?.();
     resetRunState();
     startGameSession();
 }

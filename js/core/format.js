@@ -36,3 +36,9 @@ export function formatScore(n){
     if(value<10000)return(value/1000).toFixed(3)+'k';
     return(value/10000).toFixed(3)+'w';
 }
+
+/** 结算、分享卡等需要读清准确数值的场景：12860 → 12,860 */
+export function formatScoreExact(n){
+    const value=Math.floor(Math.max(0,Number(n)||0));
+    return String(value).replace(/\B(?=(\d{3})+(?!\d))/g,',');
+}

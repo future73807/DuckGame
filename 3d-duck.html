@@ -28,17 +28,36 @@
     <div id="event-hud"><span class="ev-icon"></span><span class="ev-name"></span><span class="ev-fx"></span><span class="ev-time"></span></div>
     <div id="event-warn"><i class="fa-solid fa-triangle-exclamation"></i><span class="warn-txt"></span></div>
     <div id="gameover">
-        <div class="go-box glass-box">
-            <h1>游戏结束</h1>
-            <div class="go-mode" id="go-mode">单人模式</div>
-            <div class="go-score">本次得分 <b id="go-score">0</b></div>
-            <div class="go-best" id="go-best">历史最高：0</div>
-            <div class="go-highlight" id="go-highlight" data-kind="steady" aria-live="polite"><span class="go-highlight-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="13" height="13"><path d="M12 0 L14.6 9.4 L24 12 L14.6 14.6 L12 24 L9.4 14.6 L0 12 L9.4 9.4 Z" fill="#fff"/></svg></span><span class="go-highlight-label">本局高光 ·</span><span class="go-highlight-text">勇敢完成本局</span></div>
-            <div class="go-name-wrap" id="go-name-wrap"><div class="greeting">请输入昵称</div><div class="go-name-row"><input class="go-name" id="go-name" maxlength="12" placeholder="输入昵称"><button class="go-name-ok" id="go-name-ok" onclick="confirmName()">确定</button></div></div>
-            <div class="lb"><h3><i class="fa-solid fa-medal"></i> 排行榜 Top 20 <button onclick="showDetailModal()" style="float:right;padding:2px 8px;border-radius:6px;border:1px solid rgba(255,255,255,.2);background:rgba(255,255,255,.06);color:rgba(255,255,255,.8);font-size:11px;cursor:pointer"><i class="fa-solid fa-list"></i> 详情</button></h3><div class="lb-list" id="lb-list"></div></div>
-            <div class="go-btns">
-                <button class="go-btn" onclick="restartGame()"><i class="fa-solid fa-rotate-right"></i> 再来一局</button>
-                <button class="go-btn share" onclick="showShareModal()"><i class="fa-solid fa-share-nodes"></i> 分享</button>
+        <div class="go-box glass-box" role="dialog" aria-modal="true" aria-labelledby="go-title">
+            <header class="go-head">
+                <div>
+                    <h1 id="go-title">本局完成</h1>
+                    <div class="go-mode" id="go-mode">单人模式</div>
+                </div>
+                <div class="go-best" id="go-best">历史最高 --</div>
+            </header>
+            <div class="go-body">
+                <div class="go-summary">
+                    <div class="go-score-block">
+                        <div class="go-score-label">本局得分</div>
+                        <div class="go-score" id="go-score">0</div>
+                        <div class="go-record" id="go-record" aria-live="polite"></div>
+                    </div>
+                    <div class="go-run-stats" aria-label="本局数据">
+                        <div class="go-run-stat"><span>存活时间</span><b id="go-time">0秒</b></div>
+                        <div class="go-run-stat"><span>收集道具</span><b id="go-items">0</b></div>
+                        <div class="go-run-stat"><span>最高倍率</span><b id="go-multiplier">×1</b></div>
+                    </div>
+                    <div class="go-highlight" id="go-highlight" data-kind="steady" aria-live="polite"><span class="go-highlight-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="13" height="13"><path d="M12 0 L14.6 9.4 L24 12 L14.6 14.6 L12 24 L9.4 14.6 L0 12 L9.4 9.4 Z" fill="#fff"/></svg></span><span class="go-highlight-label">本局高光 ·</span><span class="go-highlight-text">勇敢完成本局</span></div>
+                    <div class="go-name-wrap" id="go-name-wrap"><div class="greeting">请输入昵称</div><div class="go-name-row"><input class="go-name" id="go-name" maxlength="12" placeholder="输入昵称" aria-label="排行榜昵称"><button class="go-name-ok" id="go-name-ok" onclick="confirmName()">保存</button></div></div>
+                </div>
+                <div class="go-side">
+                    <div class="lb"><h3><span><i class="fa-solid fa-medal"></i> 排行榜</span><button class="go-detail-btn" onclick="showDetailModal()"><i class="fa-solid fa-list"></i> 完整榜单</button></h3><div class="lb-list" id="lb-list"></div></div>
+                    <div class="go-btns">
+                        <button class="go-btn primary" id="go-restart-btn" onclick="restartGame()"><i class="fa-solid fa-rotate-right"></i> 再来一局</button>
+                        <button class="go-btn share" onclick="showShareModal()"><i class="fa-solid fa-share-nodes"></i> 分享战绩</button>
+                    </div>
+                </div>
             </div>
         </div>
     </div>

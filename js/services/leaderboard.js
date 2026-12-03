@@ -129,6 +129,18 @@ export const Leaderboard={
         // 重名检测：其他用户(userId不同)已用相同昵称
         const conflictEntry=d.entries.find(e=>e&&e.userId!==userId&&e.name===inputName);
         if(conflictEntry){
+            const previousScore=Number(conflictEntry.score)||0;
+            const mergeProvisional=()=>{
+                const provisionalEntry=d.entries.find(e=>e&&e.userId===userId&&e.id!==conflictEntry.id);
+                if(!provisionalEntry)return;
+                const provisionalScore=Number(provisionalEntry.score)||0;
+                if(provisionalScore>(Number(conflictEntry.score)||0)){
+                    conflictEntry.score=provisionalScore;
+                    conflictEntry.playTime=Number(provisionalEntry.playTime)||0;
+                    conflictEntry.ts=provisionalEntry.ts||Date.now();
+                }
+                d.entries=d.entries.filter(e=>e.id!==provisionalEntry.id);
+            };
             if(conflictEntry.pwdHash){
                 // 有密码保护 → 需要验证密码
                 if(!pwd){
@@ -138,7 +150,8 @@ export const Leaderboard={
                 if(inputHash!==conflictEntry.pwdHash){
                     return{data:d,entry:null,nameConflict:true,conflictedName:inputName,pwdWrong:true};
                 }
-                // 密码正确 → 绑定到该记录（更新userId为当前用户）
+                // 密码正确 → 合并临时记录并绑定到该昵称。
+                mergeProvisional();
                 conflictEntry.userId=userId;
                 localStorage.setItem(USER_ID_KEY,userId);
                 // 绑定后判断是否更新分数（高分覆盖）
@@ -146,28 +159,24 @@ export const Leaderboard={
                 if(pwd)conflictEntry.pwdHash=await this._hashPwd(pwd);
                 d.entries.sort((a,b)=>{const sa=a.score||0,sb=b.score||0;if(sb!==sa)return sb-sa;return (a.playTime||0)-(b.playTime||0)});
                 d.entries=d.entries.slice(0,50);
-                await this.save(d);
-                return{data:d,entry:conflictEntry,nameConflict:false,pwdWrong:false};
+                const serverSaved=await this.save(d);
+                return{data:d,entry:conflictEntry,nameConflict:false,pwdWrong:false,serverSaved,boundExisting:true,previousScore};
             }else{
-                // 无密码保护 → 直接绑定到该记录
+                // 无密码保护 → 合并临时记录并直接绑定。
+                mergeProvisional();
                 conflictEntry.userId=userId;
                 localStorage.setItem(USER_ID_KEY,userId);
                 // 绑定后判断是否更新分数（高分覆盖）
                 if(sc>conflictEntry.score){conflictEntry.score=sc;conflictEntry.playTime=pt;conflictEntry.ts=Date.now()}
                 d.entries.sort((a,b)=>{const sa=a.score||0,sb=b.score||0;if(sb!==sa)return sb-sa;return (a.playTime||0)-(b.playTime||0)});
                 d.entries=d.entries.slice(0,50);
-                await this.save(d);
-                return{data:d,entry:conflictEntry,nameConflict:false,pwdWrong:false};
+                const serverSaved=await this.save(d);
+                return{data:d,entry:conflictEntry,nameConflict:false,pwdWrong:false,serverSaved,boundExisting:true,previousScore};
             }
         }
         // 用 userId 匹配当前用户的记录
         let existingEntry=d.entries.find(e=>e&&e.userId===userId);
-        // 改名检测：用户换了昵称，删除旧名称的记录（避免旧记录残留）
-        const oldName=cachedName&&cachedName!==inputName?cachedName:null;
-        if(oldName){
-            d.entries=d.entries.filter(e=>!(e&&e.userId===userId&&e.name===oldName));
-            existingEntry=d.entries.find(e=>e&&e.userId===userId);
-        }
+        // 改名直接更新当前 userId 的同一条记录，保留 id、排名上下文与历史最高分。
         if(existingEntry){
             existingEntry.name=inputName;
             if(sc>existingEntry.score){existingEntry.score=sc;existingEntry.playTime=pt;existingEntry.ts=Date.now()}
@@ -184,8 +193,8 @@ export const Leaderboard={
             return (a.playTime||0)-(b.playTime||0);
         });
         d.entries=d.entries.slice(0,50);
-        await this.save(d);
-        return{data:d,entry:existingEntry,nameConflict:false,pwdWrong:false};
+        const serverSaved=await this.save(d);
+        return{data:d,entry:existingEntry,nameConflict:false,pwdWrong:false,serverSaved};
     },
     // 使用 Web Crypto API 进行真正的 SHA-256 哈希加密
     async _hashPwd(pwd){

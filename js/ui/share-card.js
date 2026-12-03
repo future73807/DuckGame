@@ -1,8 +1,8 @@
 // 分享卡片：Canvas 1200×800 绘制、二维码生成、预览与下载
-// 依赖通过 setShareCardCtx 注入：{ Leaderboard, Duo, toast, getRunHighlight }
+// 依赖通过 setShareCardCtx 注入：{ Leaderboard, Duo, toast, getRunSnapshot }
 // 这样可避免与 main.js 产生循环导入，同时保持 UI 模块无状态侵入
 
-import {formatScore} from '../core/format.js';
+import {formatScoreExact} from '../core/format.js';
 
 let _ctx=null;
 
@@ -132,26 +132,20 @@ _bindShareResize();
 
 // 生成分享卡片 dataURL（预览和下载共用，确保一模一样）
 async function generateShareCardDataURL(){
-    const {Leaderboard,Duo,getRunHighlight}=(_ctx||{});
+    const {Leaderboard,Duo,getRunSnapshot}=(_ctx||{});
     if(!Leaderboard)throw new Error('ShareCard ctx not initialized');
     // 在任何异步等待前只读取一次，保证整张卡片使用同一份本局快照。
-    let rawRunHighlight=null;
-    try{rawRunHighlight=typeof getRunHighlight==='function'?getRunHighlight():null}catch(e){rawRunHighlight=null}
-    const runHighlight=normalizeRunHighlight(rawRunHighlight);
-    const myBest=Leaderboard.myBest();
-    const myName=Leaderboard.getCachedName()||'勇敢鸭鸭';
+    let snapshot=null;
+    try{snapshot=typeof getRunSnapshot==='function'?getRunSnapshot():null}catch(e){snapshot=null}
+    const runHighlight=normalizeRunHighlight(snapshot?.highlight);
+    const runScore=Math.max(0,Number(snapshot?.score)||0);
+    const myBest=Math.max(runScore,Number(snapshot?.bestScore)||0);
+    const myName=snapshot?.name||Leaderboard.getCachedName()||'勇敢鸭鸭';
     const duoShare=!!(Duo&&Duo.active&&Duo.room);
     const duoNames=duoShare?[Duo.room.host?.name,Duo.room.guest?.name].filter(Boolean):[];
     const shareMode=duoShare?`双人同行 · ${duoNames.join(' 与 ')||'双人队伍'}`:`单人模式 · ${myName}`;
     const url=location.href.split('?')[0];
-    let myRank=0;
-    try{
-        const d=Leaderboard.get();
-        const uid=Leaderboard.getUserId();
-        const sorted=[...d.entries].sort((a,b)=>(b.score||0)-(a.score||0));
-        const idx=sorted.findIndex(e=>e.userId===uid);
-        if(idx>=0)myRank=idx+1;
-    }catch(e){}
+    const myRank=Math.max(0,Number(snapshot?.rank)||0);
     // 生成二维码 dataURL
     let qrDataURL=null;
     try{
@@ -266,26 +260,29 @@ async function generateShareCardDataURL(){
     // ===== 中间分数区（对应 sm-mid，垂直居中）=====
     const midTop=contentTop+110, midBottom=contentBottom-90;
     const midCenterY=(midTop+midBottom)/2;
-    // 模式与玩家信息置于 MY BEST 上方，单人和双人卡片保持一致的阅读顺序。
+    // 模式与玩家信息置于本局得分上方，单人和双人卡片保持一致的阅读顺序。
     ctx.fillStyle='rgba(255,255,255,.55)';ctx.font='400 20px sans-serif';
     let labelTxt=shareMode;
-    if(!duoShare&&myRank>0)labelTxt+='   ·   全榜第 #'+myRank+' 名';
+    if(!duoShare&&myRank>0)labelTxt+='   ·   全榜排名 #'+myRank;
     if(ctx.measureText(labelTxt).width>W*.52){
         ctx.font='400 17px sans-serif';
     }
-    ctx.fillText(labelTxt,LX,midCenterY-124);
-    // MY BEST 小标签（对应 sm-score-tag）
+    ctx.fillText(ellipsizeText(ctx,labelTxt,500),LX,midCenterY-132);
+    // RUN SCORE 小标签
     ctx.fillStyle='rgba(255,210,140,.65)';ctx.font='400 18px sans-serif';
-    drawSpacedTextLeft(ctx,'M Y   B E S T',LX,midCenterY-90,3);
-    // 大分数（对应 sm-score，自适应字号）
-    const scoreStr=formatScore(myBest);
+    drawSpacedTextLeft(ctx,'T H I S   R U N',LX,midCenterY-98,3);
+    // 大分数使用准确千分位，避免把本局得分与历史最佳混淆。
+    const scoreStr=formatScoreExact(runScore);
     const scoreLen=scoreStr.length;
-    const scoreFontSize=scoreLen<=4?140:scoreLen<=5?115:95;
+    const scoreFontSize=scoreLen<=6?126:scoreLen<=8?104:82;
     ctx.fillStyle='#fff';ctx.font='900 '+scoreFontSize+'px "Georgia","Times New Roman",serif';
     ctx.textBaseline='alphabetic';
     ctx.shadowColor='rgba(255,210,140,.5)';ctx.shadowBlur=36;
-    ctx.fillText(scoreStr,LX,midCenterY+40);
+    ctx.fillText(scoreStr,LX,midCenterY+28);
     ctx.shadowBlur=0;
+    ctx.fillStyle='rgba(255,255,255,.56)';ctx.font='400 19px "Microsoft YaHei",sans-serif';
+    const bestLabel=snapshot?.isNewRecord?'新纪录 · 历史最佳':'历史最佳';
+    ctx.fillText(`${bestLabel} ${formatScoreExact(myBest)}`,LX,midCenterY+66);
     // 本局单项高光：单行胶囊，与分数保留约 34px 呼吸间距；图标用矢量四芒星（不用 emoji，跨平台渲染一致）。
     const highlightX=LX,highlightY=midCenterY+128,highlightMaxW=440,highlightH=48;
     ctx.font='700 20px "Microsoft YaHei",sans-serif';
@@ -382,10 +379,10 @@ export async function downloadShareCard(){
     if(!Leaderboard||!toast)throw new Error('ShareCard ctx not initialized');
     try{
         const dataURL=await getShareCardDataURL();
-        const myBest=Leaderboard.myBest();
+        const runScore=Math.max(0,Number(_ctx?.getRunSnapshot?.()?.score)||0);
         const a=document.createElement('a');
         a.href=dataURL;
-        a.download='duck_best_score_'+(myBest||0)+'.png';
+        a.download='duck_run_score_'+Math.floor(runScore)+'.png';
         document.body.appendChild(a);
         a.click();
         document.body.removeChild(a);

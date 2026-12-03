@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {mergeGeometries,mergeVertices} from 'three/addons/utils/BufferGeometryUtils.js';
-import {genUUID,escapeHtml,formatTime,formatDate,formatScore} from './core/format.js';
+import {genUUID,escapeHtml,formatTime,formatDate,formatScore,formatScoreExact} from './core/format.js';
 import {EVENTS,EV_TINT,EV_BORDER,EV_W_NORMAL,EV_W_MERCY,STREAK_ICONS,STREAK_COLORS,DEFAULT_DUCK_SKIN,DUCK_SKINS,WING_BLOBS,isValidDuckSkin} from './core/config.js';
 import * as Storage from './core/storage.js';
 import {showShareModal,downloadShareCard,closeShareModal,setShareCardCtx} from './ui/share-card.js';
@@ -1279,7 +1279,7 @@ function resetRunState(){
     document.getElementById('blessing-splash').classList.remove('show');
     stopBlessingFx();
     document.getElementById('tutorial').classList.remove('show');
-    isPaused=false;gameActive=false;lastEntry=null;pendingScore=0;pendingPlayTime=0;runStats=createRunStats(0);
+    isPaused=false;gameActive=false;lastEntry=null;pendingScore=0;pendingPlayTime=0;pendingPreviousBest=0;pendingIsNewRecord=false;pendingSubmitError=false;pendingName='';pendingNeedsNameVerification=false;gameOverSnapshot=null;
     FestivalFx.stop();
     for(const item of items){scene.remove(item.mesh);disposeItemVisual(item)}items.length=0;
     for(const whirl of whirlpools)disposeWhirlpoolVisuals(whirl);
@@ -2155,7 +2155,11 @@ window.copyDuoInvite=async function(){if(!Duo.room)return;const link=location.or
 window.copyDuoCode=async function(){if(!Duo.room)return;try{await navigator.clipboard.writeText(Duo.room.code);toast('<i class="fa-solid fa-hashtag"></i> 房间号 '+Duo.room.code+' 已复制','s')}catch(error){document.getElementById('duo-error').textContent='复制失败，请手动记下房间号 '+Duo.room.code}};
 window.startDuoRoom=()=>Duo.start().catch(error=>{document.getElementById('duo-error').textContent='暂时无法开始，请确认好友仍在房间内。'});
 let lastEntry=null;
-let pendingScore=0,pendingPlayTime=0;  // 待提交的分数（供 confirmName 重试重名时使用）
+let pendingScore=0,pendingPlayTime=0;  // 本局成绩快照，供改名/密码验证重试与分享使用
+let pendingPreviousBest=0,pendingIsNewRecord=false,pendingSubmitError=false,pendingName='',pendingNeedsNameVerification=false;
+let gameOverSnapshot=null;
+let gameOverFocusReturn=null;
+let gameOverFocusTimer=null;
 function renderLeaderboard(data){
     const list=document.getElementById('lb-list');
     if(!data.entries.length){list.innerHTML='<div class="lb-empty">暂无记录，成为第一名吧！</div>';return}
@@ -2166,27 +2170,125 @@ function renderLeaderboard(data){
 }
 function getRunHighlight(){return runStats.highlight||selectRunHighlight(runStats)}
 function updateGameOverHighlight(){
-    const highlight=getRunHighlight(),el=document.getElementById('go-highlight');if(!el)return;
+    const highlight=gameOverSnapshot?.highlight||getRunHighlight(),el=document.getElementById('go-highlight');if(!el)return;
     el.dataset.kind=highlight.kind||'multiplier';
     const text=el.querySelector('.go-highlight-text');
     // 图标固定为白色四芒星（与分享卡片一致），随高光类型只更新文字
     if(text)text.textContent=highlight.text||'最高连胜倍率 ×1';
 }
+function getGameOverRank(){
+    if(!lastEntry)return 0;
+    const entries=Leaderboard.get().entries||[];
+    return entries.findIndex(e=>e&&e.id===lastEntry.id)+1;
+}
+function getShareRunSnapshot(){
+    const bestScore=Math.max(pendingPreviousBest,Leaderboard.myBest()||0,pendingNeedsNameVerification?0:pendingScore);
+    if(gameOverSnapshot)return{...gameOverSnapshot,highlight:{...gameOverSnapshot.highlight},name:Leaderboard.getCachedName()||pendingName||gameOverSnapshot.name,bestScore,isNewRecord:pendingIsNewRecord&&!pendingNeedsNameVerification&&!pendingSubmitError,rank:getGameOverRank()};
+    return{score:pendingScore||score,playTime:pendingPlayTime,items:runStats?.items||0,maxMultiplier:runStats?.maxComboMultiplier||1,highlight:getRunHighlight(),name:Leaderboard.getCachedName()||pendingName||'勇敢鸭鸭',bestScore,previousBest:pendingPreviousBest,isNewRecord:pendingIsNewRecord,rank:0};
+}
+function updateGameOverBest(){
+    const bestEl=document.getElementById('go-best');
+    const recordEl=document.getElementById('go-record');
+    if(!bestEl||!recordEl)return;
+    if(Duo.active&&Duo.room&&!Leaderboard.getCachedName()&&!pendingName){
+        bestEl.textContent='双人同行';
+        recordEl.classList.remove('is-record','is-error');
+        recordEl.textContent='队伍成绩以双人结算为准';
+        return;
+    }
+    const best=Math.max(pendingPreviousBest,pendingNeedsNameVerification?0:pendingScore);
+    bestEl.textContent=best>0?`历史最高 ${formatScoreExact(best)}`:(pendingNeedsNameVerification?'历史最高待确认':'历史最高 --');
+    recordEl.classList.toggle('is-record',pendingIsNewRecord&&!pendingNeedsNameVerification&&!pendingSubmitError);
+    recordEl.classList.toggle('is-error',pendingSubmitError||pendingNeedsNameVerification);
+    if(pendingSubmitError){
+        recordEl.textContent='榜单暂时无法同步，成绩已保存在本机';
+    }else if(pendingNeedsNameVerification){
+        recordEl.textContent='请先确认昵称，成绩才会计入榜单';
+    }else if(pendingIsNewRecord){
+        recordEl.innerHTML='<i class="fa-solid fa-crown"></i> 新的个人最佳';
+    }else if(pendingPreviousBest>0&&pendingScore<pendingPreviousBest){
+        recordEl.textContent='本局未超过历史最佳';
+    }else if(pendingPreviousBest>0&&pendingScore===pendingPreviousBest){
+        recordEl.textContent='已追平历史最佳';
+    }else if(getGameOverRank()>0){
+        recordEl.textContent=`历史最佳排名 #${getGameOverRank()}`;
+    }else{
+        recordEl.textContent='成绩已记录';
+    }
+}
+function setGameOverGreeting(html,state='message'){
+    const wrap=document.getElementById('go-name-wrap');
+    if(wrap)wrap.dataset.state=state;
+    document.getElementById('gameover').dataset.nameState=state;
+    const greeting=wrap?.querySelector('.greeting');
+    if(greeting)greeting.innerHTML=html;
+}
+function setCurrentNameGreeting(name){
+    const wrap=document.getElementById('go-name-wrap');
+    const greeting=wrap?.querySelector('.greeting');
+    if(!greeting)return;
+    wrap.dataset.state='current';
+    document.getElementById('gameover').dataset.nameState='current';
+    greeting.replaceChildren(document.createTextNode('当前昵称：'+name+' '));
+    const rename=document.createElement('button');
+    rename.type='button';rename.textContent='改名';rename.addEventListener('click',()=>window.editGameOverName());
+    const pwd=document.createElement('button');
+    pwd.type='button';pwd.textContent='设置密码';pwd.addEventListener('click',()=>window.openPwdModal('set',name));
+    greeting.append(rename,document.createTextNode(' '),pwd);
+}
+function focusGameOverLater(selector){
+    clearTimeout(gameOverFocusTimer);
+    gameOverFocusTimer=setTimeout(()=>{
+        const target=selector?document.querySelector(selector):document.getElementById('go-restart-btn');
+        if(target&&target.offsetParent!==null)target.focus({preventScroll:true});
+    },80);
+}
+function trapGameOverFocus(event){
+    if(event.key!=='Tab'||!document.getElementById('gameover').classList.contains('show'))return;
+    const modal=document.getElementById('pwd-modal');
+    if(modal.style.display==='flex')return;
+    if(document.getElementById('share-modal').classList.contains('show')||document.getElementById('detail-modal').classList.contains('show'))return;
+    const focusable=[...document.querySelectorAll('#gameover button:not([disabled]),#gameover input:not([disabled])')].filter(el=>el.offsetParent!==null);
+    if(!focusable.length)return;
+    const first=focusable[0],last=focusable[focusable.length-1];
+    if(event.shiftKey&&document.activeElement===first){event.preventDefault();last.focus()}
+    else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first.focus()}
+}
+document.addEventListener('keydown',trapGameOverFocus);
+function closeGameOverForRestart(){
+    clearTimeout(gameOverFocusTimer);
+    document.getElementById('gameover').classList.remove('show');
+    if(gameOverFocusReturn&&gameOverFocusReturn.isConnected)gameOverFocusReturn.focus?.({preventScroll:true});
+    gameOverFocusReturn=null;
+}
 async function showGameOver(data, nameConflict, conflictedName, pwdWrong, isFirstTime, submittedName){
     const go=document.getElementById('gameover');
-    document.getElementById('go-score').textContent=formatScore(score);
+    if(!gameOverSnapshot){
+        gameOverSnapshot={
+            score:pendingScore,
+            playTime:pendingPlayTime,
+            items:runStats?.items||0,
+            maxMultiplier:runStats?.maxComboMultiplier||1,
+            highlight:getRunHighlight(),
+            name:Leaderboard.getCachedName()||submittedName||'勇敢鸭鸭',
+            previousBest:pendingPreviousBest,
+            isNewRecord:pendingIsNewRecord
+        };
+    }
+    document.getElementById('go-score').textContent=formatScoreExact(gameOverSnapshot.score);
+    document.getElementById('go-time').textContent=formatTime(gameOverSnapshot.playTime);
+    document.getElementById('go-items').textContent=formatScoreExact(gameOverSnapshot.items);
+    document.getElementById('go-multiplier').textContent='×'+Math.round(gameOverSnapshot.maxMultiplier||1);
     updateGameOverHighlight();
     try{await Leaderboard.load()}catch(e){}
     const latestData=Leaderboard.get();
-    const myBestScore=Leaderboard.myBest();
-    document.getElementById('go-best').textContent='我的最高分：'+formatScore(myBestScore);
     const cachedName=Leaderboard.getCachedName();
     const nameRow=document.querySelector('#go-name-wrap .go-name-row');
     const nameInput=document.getElementById('go-name');
     const nameWrap=document.getElementById('go-name-wrap');
     const duoResult=!!(Duo.active&&Duo.room);
     const duoNames=duoResult?[Duo.room.host?.name,Duo.room.guest?.name].filter(Boolean):[];
-    document.getElementById('go-mode').textContent=duoResult?`双人同行 · ${duoNames.join(' 与 ')||'双人队伍'}`:`单人模式 · ${cachedName||submittedName||'勇敢鸭鸭'}`;
+    document.getElementById('go-mode').textContent=duoResult?`双人同行 · ${duoNames.join(' 与 ')||'双人队伍'}`:`单人模式 · ${cachedName||pendingName||submittedName||'勇敢鸭鸭'}`;
     if(duoResult){
         if(nameRow)nameRow.style.display='none';
         if(nameWrap)nameWrap.style.display='none';
@@ -2195,30 +2297,42 @@ async function showGameOver(data, nameConflict, conflictedName, pwdWrong, isFirs
         if(nameRow)nameRow.style.display='flex';
         nameInput.value=conflictedName||'';
         if(pwdWrong){
-            // 有密码保护 → 打开密码验证弹窗
             nameInput.placeholder='该昵称有密码保护';
-            if(nameWrap)nameWrap.querySelector('.greeting').innerHTML='<i class="fa-solid fa-lock" style="color:#ffaa00"></i> 昵称"'+escapeHtml(conflictedName||'')+'"有密码保护';
+            setGameOverGreeting('<i class="fa-solid fa-lock" style="color:#ffaa00"></i> 昵称"'+escapeHtml(conflictedName||'')+'"有密码保护');
             openPwdModal('verify',conflictedName);
         }else{
             nameInput.placeholder='昵称已被使用';
-            if(nameWrap)nameWrap.querySelector('.greeting').innerHTML='<i class="fa-solid fa-triangle-exclamation" style="color:#ff6b6b"></i> 昵称"'+escapeHtml(conflictedName||'')+'"已被使用';
-            nameInput.focus();
+            setGameOverGreeting('<i class="fa-solid fa-triangle-exclamation" style="color:#ff8a8a"></i> 昵称"'+escapeHtml(conflictedName||'')+'"已被使用，请换一个');
         }
-    }else if(cachedName){
+    }else if(cachedName&&!isFirstTime){
         if(nameWrap)nameWrap.style.display='flex';
         if(nameRow)nameRow.style.display='none';
-        if(nameWrap)nameWrap.querySelector('.greeting').innerHTML='欢迎回来，'+escapeHtml(cachedName)+'！ <button onclick="openPwdModal(\'set\',\''+escapeHtml(cachedName)+'\')" style="margin-left:8px;padding:2px 10px;border-radius:6px;border:1px solid rgba(143,224,255,.4);background:rgba(143,224,255,.1);color:#8fe0ff;font-size:11px;cursor:pointer"><i class="fa-solid fa-lock"></i> 设置密码</button>';
+        setCurrentNameGreeting(cachedName);
     }else{
         if(nameWrap)nameWrap.style.display='flex';
-        // 首次游戏：显示输入框，填入已提交的名字，让用户可改名
         if(nameRow)nameRow.style.display='flex';
-        nameInput.value=submittedName||genDefaultName();
+        nameInput.value=pendingName||submittedName||genDefaultName();
         nameInput.placeholder='请输入昵称';
-        if(nameWrap)nameWrap.querySelector('.greeting').textContent='首次游戏，请输入昵称';
+        setGameOverGreeting('本局已暂存，可修改昵称后保存','edit');
     }
     renderLeaderboard(latestData);
-    go.classList.add('show');
+    updateGameOverBest();
+    if(!go.classList.contains('show')){
+        gameOverFocusReturn=document.activeElement;
+        go.classList.add('show');
+        focusGameOverLater(nameConflict&&!pwdWrong?'#go-name':'#go-restart-btn');
+    }
+    if(nameConflict&&!pwdWrong)focusGameOverLater('#go-name');
 }
+window.editGameOverName=function(){
+    const input=document.getElementById('go-name'),row=document.querySelector('#go-name-wrap .go-name-row');
+    if(row)row.style.display='flex';
+    input.value=Leaderboard.getCachedName()||pendingName||'';
+    input.placeholder='输入新昵称';
+    setGameOverGreeting('改名后会同步到当前榜单记录');
+    input.focus();
+    input.select();
+};
 // 密码弹窗状态：mode='verify'(验证密码) | 'set'(设置密码)
 let _pwdModalMode='set',_pwdModalName='';
 window.openPwdModal=function(mode,name){
@@ -2237,7 +2351,11 @@ window.openPwdModal=function(mode,name){
         input2.style.display='none';
         okBtn.textContent='校验';
     }else{
-        desc.innerHTML='为昵称"'+_pwdModalName+'"设置密码<br><span style="color:#888;font-size:11px">（可选，防止他人冒用）</span>';
+        desc.replaceChildren(document.createTextNode('为昵称"'+_pwdModalName+'"设置密码'));
+        const hint=document.createElement('span');
+        hint.style.color='#888';hint.style.fontSize='11px';
+        hint.textContent='（可选，防止他人冒用）';
+        desc.append(document.createElement('br'),hint);
         input1.placeholder='输入密码';
         input2.placeholder='再次输入密码';
         input2.style.display='block';
@@ -2277,13 +2395,16 @@ window.confirmPwdModal=async function(){
         closePwdModal();
         Leaderboard.setCachedName(_pwdModalName);
         lastEntry=r.entry;
+        pendingName=_pwdModalName;
+        pendingNeedsNameVerification=false;
+        if(r.boundExisting){pendingPreviousBest=Number(r.previousScore)||0;pendingIsNewRecord=pendingScore>pendingPreviousBest}
+        pendingSubmitError=r.serverSaved===false&&!r.nameConflict;
         renderLeaderboard(r.data);
-        document.getElementById('go-best').textContent='我的最高分：'+formatScore(Leaderboard.myBest());
+        updateGameOverBest();
+        document.getElementById('go-mode').textContent='单人模式 · '+_pwdModalName;
         const nameRow=document.querySelector('#go-name-wrap .go-name-row');
-        const nameWrap=document.getElementById('go-name-wrap');
         if(nameRow)nameRow.style.display='none';
-        const pwdName=escapeHtml(_pwdModalName);
-        if(nameWrap)nameWrap.querySelector('.greeting').innerHTML=`欢迎回来，${pwdName}！ <button onclick="openPwdModal('set','${pwdName}')" style="margin-left:8px;padding:2px 10px;border-radius:6px;border:1px solid rgba(143,224,255,.4);background:rgba(143,224,255,.1);color:#8fe0ff;font-size:11px;cursor:pointer"><i class="fa-solid fa-lock"></i> 设置密码</button>`;
+        setCurrentNameGreeting(_pwdModalName);
         toast('<i class="fa-solid fa-check"></i> 密码验证成功','p');
     }else{
         // 设置密码
@@ -2296,41 +2417,55 @@ window.confirmPwdModal=async function(){
         }
     }
 };
-// 昵称确定按钮：保存昵称到缓存并重新提交（处理重名冲突或首次输入）
-window.confirmName=async function(){
-    const v=(document.getElementById('go-name').value||'').trim();
-    if(!v){toast('请输入昵称','m');return}
-    // 用全局 pendingScore/pendingPlayTime 重新 submit（submit 会做重名检测）
-    const r=await Leaderboard.submit(pendingScore,pendingPlayTime,v);
-    if(r.nameConflict){
-        // 仍重名：提示并保留输入框，等用户再改名
-        const nameInput=document.getElementById('go-name');
-        const nameWrap=document.getElementById('go-name-wrap');
-        if(r.pwdWrong){
-            // 有密码保护 → 打开密码验证弹窗（可多次尝试）
-            toast('"'+v+'"有密码保护','m');
-            if(nameWrap)nameWrap.querySelector('.greeting').innerHTML='<i class="fa-solid fa-lock" style="color:#ffaa00"></i> 昵称"'+escapeHtml(v)+'"有密码保护';
-            openPwdModal('verify',v);
-        }else{
-            toast('"'+v+'"已被使用','m');
-            nameInput.value='';
-            nameInput.placeholder='昵称已被使用';
-            if(nameWrap)nameWrap.querySelector('.greeting').innerHTML='<i class="fa-solid fa-triangle-exclamation" style="color:#ff6b6b"></i> 昵称"'+escapeHtml(v)+'"已被使用';
-            nameInput.focus();
+// 昵称确定按钮：统一走提交接口，确保改名、重名和密码绑定都同步到榜单。
+async function confirmNameChange(rawValue){
+    const input=document.getElementById('go-name');
+    const v=String(rawValue??input?.value??'').trim();
+    if(!v){toast('请输入昵称','m');input?.focus();return{ok:false,reason:'empty'}}
+    const okBtn=document.getElementById('go-name-ok');
+    if(okBtn)okBtn.disabled=true;
+    try{
+        const r=await Leaderboard.submit(pendingScore,pendingPlayTime,v);
+        if(r.nameConflict){
+            if(r.pwdWrong){
+                toast('"'+v+'"有密码保护','m');
+                setGameOverGreeting('<i class="fa-solid fa-lock" style="color:#ffaa00"></i> 昵称"'+escapeHtml(v)+'"有密码保护');
+                openPwdModal('verify',v);
+            }else{
+                toast('"'+v+'"已被使用','m');
+                if(input){input.select();input.placeholder='昵称已被使用';}
+                setGameOverGreeting('<i class="fa-solid fa-triangle-exclamation" style="color:#ff8a8a"></i> 昵称"'+escapeHtml(v)+'"已被使用，请换一个');
+                input?.focus();
+            }
+            pendingNeedsNameVerification=true;
+            updateGameOverBest();
+            return{ok:false,reason:'conflict'};
         }
-        return;
+        Leaderboard.setCachedName(v);
+        lastEntry=r.entry;
+        pendingName=v;
+        pendingNeedsNameVerification=false;
+        if(r.boundExisting){pendingPreviousBest=Number(r.previousScore)||0;pendingIsNewRecord=pendingScore>pendingPreviousBest}
+        pendingSubmitError=r.serverSaved===false&&!r.nameConflict;
+        if(gameOverSnapshot){gameOverSnapshot.name=v;gameOverSnapshot.previousBest=pendingPreviousBest;gameOverSnapshot.isNewRecord=pendingIsNewRecord}
+        renderLeaderboard(r.data);
+        updateGameOverBest();
+        document.getElementById('go-mode').textContent='单人模式 · '+v;
+        const nameRow=document.querySelector('#go-name-wrap .go-name-row');
+        if(nameRow)nameRow.style.display='none';
+        setCurrentNameGreeting(v);
+        toast(r.serverSaved?'<i class="fa-solid fa-check"></i> 昵称与成绩已同步':'<i class="fa-solid fa-check"></i> 昵称已保存，榜单暂存本机','p');
+        return{ok:true,serverSaved:r.serverSaved};
+    }catch(error){
+        pendingSubmitError=true;
+        updateGameOverBest();
+        toast('榜单暂时无法连接，成绩已暂存本机','m');
+        return{ok:true,serverSaved:false};
+    }finally{
+        if(okBtn)okBtn.disabled=false;
     }
-    // 成功：缓存昵称 + 刷新排行榜 + 隐藏输入框
-    Leaderboard.setCachedName(v);
-    lastEntry=r.entry;
-    renderLeaderboard(r.data);
-    document.getElementById('go-best').textContent='我的最高分：'+formatScore(Leaderboard.myBest());
-    const nameRow=document.querySelector('#go-name-wrap .go-name-row');
-    const nameWrap=document.getElementById('go-name-wrap');
-    if(nameRow)nameRow.style.display='none';
-    if(nameWrap)nameWrap.querySelector('.greeting').innerHTML='欢迎回来，'+escapeHtml(v)+'！ <button onclick="openPwdModal(\'set\',\''+escapeHtml(v)+'\')" style="margin-left:8px;padding:2px 10px;border-radius:6px;border:1px solid rgba(143,224,255,.4);background:rgba(143,224,255,.1);color:#8fe0ff;font-size:11px;cursor:pointer"><i class="fa-solid fa-lock"></i> 设置密码</button>';
-    toast('<i class="fa-solid fa-check"></i> 昵称已保存','p');
-};
+}
+window.confirmName=()=>confirmNameChange();
 async function gameOver(){
     if(!gameActive)return;
     if(Duo.active&&Duo.room?.status==='running'&&!Duo._teamDefeated){
@@ -2345,7 +2480,13 @@ async function finishGameOver(skipDuoFinish=false){
     FestivalFx.stop();
     playSFX('die');
     const pt=Math.floor((Date.now()-playStartTime)/1000);
-    pendingScore=score;pendingPlayTime=pt;if(Duo.active&&!skipDuoFinish)Duo.finish(pendingScore,pendingPlayTime);
+    pendingScore=score;pendingPlayTime=pt;
+    pendingPreviousBest=Leaderboard.myBest()||0;
+    if(!pendingPreviousBest&&lastEntry)pendingPreviousBest=Number(lastEntry.score)||0;
+    pendingIsNewRecord=pendingScore>pendingPreviousBest;
+    pendingSubmitError=false;pendingName=Leaderboard.getCachedName()||'';pendingNeedsNameVerification=false;
+    gameOverSnapshot=null;
+    if(Duo.active&&!skipDuoFinish)Duo.finish(pendingScore,pendingPlayTime);
     runStats.highlight=selectRunHighlight(runStats);
     // 成就追踪：单局最高分 / 单局最长存活时间
     Achievements.setStat('highScore',score);
@@ -2355,19 +2496,32 @@ async function finishGameOver(skipDuoFinish=false){
     if(otherUnlocked)Achievements.updateStat('achievements',1);
     Achievements.save();
     try{await Leaderboard.load()}catch(e){console.warn('等待排行榜加载失败',e)}
-    let cachedName=Leaderboard.getCachedName();
-    if(cachedName){
-        // 老用户：直接提交分数
-        try{
-            const r=await Leaderboard.submit(pendingScore,pendingPlayTime,cachedName);
-            lastEntry=r.entry;
-            showGameOver(r.data, r.nameConflict, r.conflictedName, r.pwdWrong, false, cachedName);
-        }catch(e){
-            showGameOver(Leaderboard.get(), false, null, false, false, cachedName);
-        }
-    }else{
-        // 首次用户：不提交，等确认昵称
-        showGameOver(Leaderboard.get(), false, null, false, true, genDefaultName());
+    const cachedName=Leaderboard.getCachedName();
+    const duoResult=!!(Duo.active&&Duo.room);
+    pendingPreviousBest=Math.max(pendingPreviousBest,Leaderboard.myBest()||0);
+    pendingIsNewRecord=pendingScore>pendingPreviousBest;
+    if(duoResult&&!cachedName){
+        lastEntry=null;
+        pendingSubmitError=false;
+        pendingNeedsNameVerification=false;
+        pendingName='';
+        showGameOver(Leaderboard.get(),false,null,false,true,'');
+        return;
+    }
+    // 单人首次游客也先以临时名提交，避免直接重开/分享丢失本局成绩；确认昵称后更新同一条记录。
+    const submissionName=cachedName||genDefaultName();
+    pendingName=submissionName;
+    try{
+        const r=await Leaderboard.submit(pendingScore,pendingPlayTime,submissionName);
+        lastEntry=r.entry;
+        pendingSubmitError=r.serverSaved===false&&!r.nameConflict;
+        pendingNeedsNameVerification=!!r.nameConflict;
+        if(r.boundExisting){pendingPreviousBest=Number(r.previousScore)||0;pendingIsNewRecord=pendingScore>pendingPreviousBest}
+        if(!cachedName&&!r.nameConflict&&!r.pwdWrong)Leaderboard.setCachedName(submissionName);
+        showGameOver(r.data,r.nameConflict,r.conflictedName,r.pwdWrong,!cachedName,submissionName);
+    }catch(e){
+        pendingSubmitError=true;
+        showGameOver(Leaderboard.get(),false,null,false,!cachedName,submissionName);
     }
 }
 
@@ -2378,7 +2532,7 @@ window.downloadShareCard=downloadShareCard;
 window.closeShareModal=closeShareModal;
 window.showDetailModal=showDetailModal;
 // 注入分享卡依赖（Leaderboard/Duo/toast 均为 const 或函数声明，引用稳定）
-setShareCardCtx({Leaderboard,Duo,toast,getRunHighlight});
+setShareCardCtx({Leaderboard,Duo,toast,getRunSnapshot:getShareRunSnapshot});
 
 // ---- 加心道具：红色爱心血瓶 ----
 function mkHeart(x,z){
@@ -3200,6 +3354,11 @@ setOverlaysCtx({
     hearts:()=>hearts,
     MAX_HEARTS:()=>MAX_HEARTS,
     lastEntry:()=>lastEntry,
+    pendingScore:()=>pendingScore,
+    pendingPlayTime:()=>pendingPlayTime,
+    pendingNeedsNameVerification:()=>pendingNeedsNameVerification,
+    confirmNameChange,
+    closeGameOverForRestart,
     Leaderboard,
     Duo,
     toast,
